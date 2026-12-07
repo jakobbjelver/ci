@@ -1,0 +1,85 @@
+name: conformance
+
+# The drift canary: does this app's installed copy of messer-ui still match the registry.
+#
+# This replaced seventeen near-identical copies of the same workflow (eleven variants of
+# it). The per-push half of the gate — colours, radii, icon set, type scale — rides inside
+# go-app.yml, where it costs no extra job. This one answers the question a commit does not
+# change: has a copy drifted since the canon moved. Weekly, not per push.
+#
+# Called from an app repo:
+#
+#   on:
+#     schedule: [{ cron: "0 4 * * 1" }]
+#     workflow_dispatch:
+#   jobs:
+#     conformance:
+#       uses: jakobbjelver/ci/.github/workflows/conformance.yml@main
+
+on:
+  workflow_call:
+    inputs:
+      node:
+        description: "Node major"
+        type: string
+        default: "26"
+      web:
+        description: "Frontend directory (for the npm install). Empty = package.json at the root."
+        type: string
+        default: web/app
+      static-pass:
+        description: "Also run the static source pass (redundant when go-app.yml already ran it)"
+        type: boolean
+        default: false
+      app:
+        description: "App directory to check, relative to the repo root"
+        type: string
+        default: "."
+
+jobs:
+  conformance:
+    name: conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      # The canon. Public, so no token and no cross-repo secret.
+      - uses: actions/checkout@v7
+        with:
+          repository: jakobbjelver/messer-ui
+          path: .messer-ui
+
+      - uses: actions/setup-node@v7
+        if: inputs.web != ''
+        with:
+          node-version: ${{ inputs.node }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.web }}/package-lock.json
+
+      - uses: actions/setup-node@v7
+        if: inputs.web == ''
+        with:
+          node-version: ${{ inputs.node }}
+
+      - name: Install app dependencies
+        if: inputs.web != ''
+        working-directory: ${{ inputs.web }}
+        run: npm ci --no-audit --no-fund
+
+      # Source pass: colours, radii, icon set, type scale and fonts. No browser, no app.
+      - name: messer check (static)
+        if: inputs.static-pass
+        run: node .messer-ui/scripts/check.mjs --app ${{ inputs.app }} --static
+
+      # `check` cannot see a stale block copy; this compares every installed block
+      # against registry/<item> (a deliberate divergence is declared in the ledger).
+      - name: Installed blocks match the registry
+        run: node .messer-ui/scripts/blocks.mjs --app ${{ inputs.app }} --allow-missing
+
+      # The icons in an app are a copy of the canon's mark; `npm run marks` regenerates
+      # them in messer-ui and brand:check compares the copies.
+      - name: Installed marks match the canon marks
+        run: node .messer-ui/scripts/brand-check.mjs --app ${{ inputs.app }}

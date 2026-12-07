@@ -1,0 +1,153 @@
+name: go app
+
+# The one CI job for a Messer Go+web app.
+#
+# One job, not three: a job has a one-minute billing floor, so splitting web/test/lint
+# into separate jobs costs two extra billed minutes per push and buys nothing. The
+# frontend build has to happen before `go vet`/`go test` anyway (the binary embeds
+# web/<app>/dist), which is a straight line in a single job and an artifact dance across
+# three.
+#
+# Called from an app repo:
+#
+#   jobs:
+#     check:
+#       uses: jakobbjelver/ci/.github/workflows/go-app.yml@main
+#       with:
+#         app: messer-warden
+#
+# Override anything that is not the house default (see defaults below).
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: "Binary name under cmd/ (documentation only)"
+        type: string
+        required: true
+      runner:
+        description: "Runner label"
+        type: string
+        default: ubuntu-latest
+      timeout:
+        description: "Job timeout in minutes. Without this a hung job bills 360."
+        type: number
+        default: 20
+      node:
+        description: "Node major for the frontend and the conformance check"
+        type: string
+        default: "26"
+      web:
+        description: "Frontend directory, relative to the repo root. Empty = no frontend."
+        type: string
+        default: web/app
+      npm-test:
+        description: "Frontend test command. Empty skips it."
+        type: string
+        default: npm test --if-present
+      npm-build:
+        description: "Frontend build command (produces the dist the Go binary embeds). Empty skips it."
+        type: string
+        default: npm run build
+      go:
+        description: "Run the Go half"
+        type: boolean
+        default: true
+      go-test:
+        description: "Go test command"
+        type: string
+        default: go test -race ./...
+      go-build:
+        description: "Go build command"
+        type: string
+        default: CGO_ENABLED=0 go build ./...
+      lint:
+        description: "Run golangci-lint after the tests, in the same job"
+        type: boolean
+        default: false
+      conformance:
+        description: "Run the messer-ui static conformance pass"
+        type: boolean
+        default: true
+
+jobs:
+  check:
+    name: check
+    # The comment every repo used to carry: self-hosted minutes are not billed, but the
+    # hosted runner is faster and keeps the server box out of CI.
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        if: inputs.web != ''
+        with:
+          node-version: ${{ inputs.node }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.web }}/package-lock.json
+
+      - name: Frontend dependencies
+        if: inputs.web != ''
+        working-directory: ${{ inputs.web }}
+        run: npm ci --no-audit --no-fund
+
+      - name: Frontend tests
+        if: inputs.web != '' && inputs.npm-test != ''
+        working-directory: ${{ inputs.web }}
+        run: ${{ inputs.npm-test }}
+
+      # The Go binary embeds this build; `go vet` and `go test` fail without it
+      # (pattern all:web/<app>/dist: no matching files).
+      - name: Frontend build
+        if: inputs.web != '' && inputs.npm-build != ''
+        working-directory: ${{ inputs.web }}
+        run: ${{ inputs.npm-build }}
+
+      - uses: actions/setup-go@v7
+        if: inputs.go
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        if: inputs.go
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+
+      - name: go vet
+        if: inputs.go
+        run: go vet ./...
+
+      - name: go test
+        if: inputs.go
+        run: ${{ inputs.go-test }}
+
+      - name: go build
+        if: inputs.go
+        run: ${{ inputs.go-build }}
+
+      - uses: golangci/golangci-lint-action@v9
+        if: inputs.lint
+        with:
+          version: latest
+
+      # messer-ui conformance, source pass: colours, radii, icon set, type scale and fonts.
+      # No browser, no running app, so it rides in this job for free.
+      - uses: actions/setup-node@v7
+        if: inputs.conformance && inputs.web == ''
+        with:
+          node-version: ${{ inputs.node }}
+
+      - uses: actions/checkout@v7
+        if: inputs.conformance
+        with:
+          repository: jakobbjelver/messer-ui
+          path: .messer-ui
+
+      - name: messer check (static)
+        if: inputs.conformance
+        run: node .messer-ui/scripts/check.mjs --app . --static
