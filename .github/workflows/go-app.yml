@@ -123,11 +123,11 @@ jobs:
         run: go vet ./...
 
       - name: go test
-        if: inputs.go
+        if: inputs.go && inputs.go-test != ''
         run: ${{ inputs.go-test }}
 
       - name: go build
-        if: inputs.go
+        if: inputs.go && inputs.go-build != ''
         run: ${{ inputs.go-build }}
 
       - uses: golangci/golangci-lint-action@v9
